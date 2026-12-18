@@ -1,6 +1,8 @@
-"""Exercise real inotify and multipart requests without Imgur or a desktop."""
+"""Exercise real inotify, multipart and PUT requests without a real server or desktop."""
+import base64
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -71,6 +73,23 @@ class Handler(BaseHTTPRequestHandler):
             self.server.finished.set()
 
 
+class PutHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_PUT(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.requests.append((self.path, dict(self.headers), body))
+        status = self.server.statuses[len(self.server.requests) - 1]
+        self.send_response(status)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        if len(self.server.requests) == len(self.server.statuses):
+            self.server.finished.set()
+
+
 class Integration(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -80,7 +99,8 @@ class Integration(unittest.TestCase):
         self.watch.mkdir(parents=True)
         self.env = dict(os.environ, HOME=temp.name, PATH=temp.name + ":" + os.environ["PATH"],
                         NO_PROXY="*", no_proxy="*", GIO_USE_VFS="local")
-        self.env.pop("IMGUR_CLIENT_ID", None)
+        for name in ("IMGUR_CLIENT_ID", "UPLOAD_URL", "PUBLIC_URL", "UPLOAD_CREDENTIALS"):
+            self.env.pop(name, None)
 
     def test_arguments(self):
         for args in [[], [str(self.watch)], ["bad\nheader"], ["a", "b", "c"],
@@ -94,6 +114,84 @@ class Integration(unittest.TestCase):
                     self.assertEqual(proc.stdout.readline().decode(), f"Watching {self.watch}\n")
                 finally:
                     proc.terminate()
+
+    def test_own_server_arguments(self):
+        good = dict(UPLOAD_URL="https://i.example.com/upload/", PUBLIC_URL="https://i.example.com/",
+                    UPLOAD_CREDENTIALS="user:secret-pass")
+        for bad in [dict(good, IMGUR_CLIENT_ID=CLIENT), dict(good, UPLOAD_URL="http://i.example.com/"),
+                    dict(good, PUBLIC_URL="https://i.example.com"), dict(good, UPLOAD_CREDENTIALS="nocolon"),
+                    dict(good, UPLOAD_CREDENTIALS="a:b\nc"), {"UPLOAD_URL": good["UPLOAD_URL"]}]:
+            result = subprocess.run([BIN], env=dict(self.env, **bad), capture_output=True, timeout=3)
+            self.assertEqual(result.returncode, 1, bad)
+            self.assertNotIn(b"secret-pass", result.stdout + result.stderr)
+        with subprocess.Popen([BIN], env=dict(self.env, **good), stdout=subprocess.PIPE) as proc:
+            try:
+                self.assertEqual(proc.stdout.readline().decode(), f"Watching {self.watch}\n")
+            finally:
+                proc.terminate()
+
+    def test_own_server_uploads(self):
+        helper = self.home / "wl-copy"
+        helper.write_text("""#!/bin/sh
+test -z "$UPLOAD_CREDENTIALS$UPLOAD_URL$PUBLIC_URL" || exit 2
+cat >> "$HOME/attempts"; echo >> "$HOME/attempts"
+""")
+        helper.chmod(0o755)
+        notifications = Notifications()
+        self.addCleanup(notifications.remove_from_connection)
+        server = HTTPServer(("127.0.0.1", 0), PutHandler)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        server.statuses = [401, 201, 201]
+        server.finished = threading.Event()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.env.update(UPLOAD_URL=f"http://127.0.0.1:{server.server_port}/upload/",
+                        PUBLIC_URL="https://i.example.com/", UPLOAD_CREDENTIALS="user:secret-pass")
+        image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 32, 32)
+        image.fill(0x3377bbff)
+        jpeg = image.save_to_bufferv("jpeg", [], [])[1]
+        files = [png_fixture(0), png_fixture(1), jpeg]
+        with subprocess.Popen([TEST_BIN, "-d", self.watch], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                self.assertTrue(proc.stdout.readline().startswith(b"Watching "))
+                for name, data in zip(["a.png", "b.png", "c.jpg"], files):
+                    temp = self.home / name
+                    temp.write_bytes(data)
+                    temp.rename(self.watch / name)
+                self.assertTrue(server.finished.wait(5))
+                for _ in range(300):
+                    GLib.MainContext.default().iteration(False)
+                    if len(notifications.calls) == 2:
+                        break
+                    time.sleep(0.01)
+                self.watch.rename(self.home / "moved")
+                out, err = proc.communicate(timeout=4)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertIn(b"Server returned HTTP 401", err)
+        self.assertIn(f"Upload: {len(files[0])} bytes".encode(), out)
+        self.assertNotIn(b"secret-pass", out + err)
+        self.assertNotIn(b"i.example.com", out + err)
+        auth = "Basic " + base64.b64encode(b"user:secret-pass").decode()
+        names = []
+        for (path, headers, body), data, kind in zip(server.requests, files, ["png", "png", "jpeg"]):
+            match = re.fullmatch(r"/upload/([A-Za-z0-9_-]{22})\.(png|jpg)", path)
+            self.assertTrue(match, path)
+            self.assertEqual(match[2], "png" if kind == "png" else "jpg")
+            self.assertEqual(headers["Authorization"], auth)
+            self.assertEqual(headers["Content-Type"], "image/" + kind)
+            self.assertNotIn("Expect", headers)
+            self.assertEqual(body, data)
+            names.append(path.removeprefix("/upload/"))
+        self.assertEqual(len(set(names)), 3)
+        self.assertEqual((self.home / "attempts").read_text().splitlines(),
+                         ["https://i.example.com/" + name for name in names[1:]])
+        self.assertEqual([call[0] for call in notifications.calls], ["Screenshot uploaded"] * 2)
 
     def test_removed_directory(self):
         self.env["IMGUR_CLIENT_ID"] = CLIENT
@@ -223,6 +321,7 @@ esac
             self.assertIn(encoded, server.requests[-2][1])
             self.assertIn(files[-1], server.requests[-1][1])
             self.assertIn(b"new connections 0", out)
+            self.assertIn(f"Upload: {len(files[0])} bytes".encode(), out)
             self.assertIn(b"Clipboard:", out)
             self.assertEqual(len(notifications.calls), 1, err)
             title, body, hints = notifications.calls[0]

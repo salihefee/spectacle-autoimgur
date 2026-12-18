@@ -72,13 +72,13 @@ static int first_attempt(GHashTable *attempts, const struct stat *info) {
                version->modified.tv_nsec == info->st_mtim.tv_nsec) {
         return 0;
     }
-    // Record before sending. Even a timeout can mean Imgur received the image.
+    // Record before sending. Even a timeout can mean the server received the image.
     *version = (struct file_version){info->st_dev, info->st_size, info->st_mtim};
     return 1;
 }
 
 static void process_file(CURL *curl, GHashTable *attempts, int directory,
-                         const struct inotify_event *event, const char *client_id) {
+                         const struct inotify_event *event, const struct backend *backend) {
     const char *name = event->name;
     const char *ext = strrchr(name, '.');
     if (name[0] == '.' || !ext)
@@ -119,14 +119,15 @@ static void process_file(CURL *curl, GHashTable *attempts, int directory,
         return;
     }
 
-    char *url = upload_image(curl, fd, info.st_size, png ? "image.png" : "image.jpg", client_id);
+    char *url = upload_image(curl, fd, info.st_size, png, backend);
     if (url) {
         gint64 start = g_get_monotonic_time();
         int copied = copy_link(url);
         printf("Clipboard: %.0f ms\n", (g_get_monotonic_time() - start) / 1000.0);
         if (copied) {
             puts("Uploaded screenshot and copied link.");
-            notify_success(fd);
+            notify_success(fd, backend->imgur_client_id ? "Screenshot uploaded to Imgur"
+                                                      : "Screenshot uploaded");
         } else {
             fprintf(stderr, "Upload succeeded but copying the link failed. Check wl-copy and Wayland.\n");
         }
@@ -136,7 +137,7 @@ static void process_file(CURL *curl, GHashTable *attempts, int directory,
 }
 
 static void read_events(CURL *curl, int fd, const char *path, const struct stat *original,
-                        const char *client_id, GHashTable *attempts) {
+                        const struct backend *backend, GHashTable *attempts) {
     _Alignas(struct inotify_event) char buffer[16384];
     for (;;) {
         ssize_t count = read(fd, buffer, sizeof buffer);
@@ -170,13 +171,13 @@ static void read_events(CURL *curl, int fd, const char *path, const struct stat 
                 fprintf(stderr, "Watched directory changed or became inaccessible.\n");
                 return;
             }
-            process_file(curl, attempts, dir, event, client_id);
+            process_file(curl, attempts, dir, event, backend);
             close(dir);
         }
     }
 }
 
-void watch_directory(const char *path, const char *client_id) {
+void watch_directory(const char *path, const struct backend *backend) {
     int fd = inotify_init1(IN_CLOEXEC);
     if (fd < 0) {
         perror("Initializing inotify");
@@ -196,7 +197,7 @@ void watch_directory(const char *path, const char *client_id) {
         }
         printf("Watching %s\n", path);
         GHashTable *attempts = g_hash_table_new_full(g_int64_hash, g_int64_equal, g_free, g_free);
-        read_events(curl, fd, path, &original, client_id, attempts);
+        read_events(curl, fd, path, &original, backend, attempts);
         g_hash_table_unref(attempts);
         curl_easy_cleanup(curl);
     }

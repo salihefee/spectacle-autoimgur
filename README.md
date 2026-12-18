@@ -2,7 +2,7 @@
 
 [![Build and test](https://github.com/salihefee/spectacle-autoimgur/actions/workflows/cmake-single-platform.yml/badge.svg)](https://github.com/salihefee/spectacle-autoimgur/actions/workflows/cmake-single-platform.yml)
 
-Watch a Linux directory, upload new PNG and JPEG screenshots anonymously to Imgur, and copy the direct image URL to the Wayland clipboard.
+Watch a Linux directory, upload new PNG and JPEG screenshots to Imgur or your own server, and copy the direct image URL to the Wayland clipboard.
 
 **Use a dedicated screenshot directory.** Any application can trigger an upload by saving or moving a matching file there. The watcher cannot tell which files came from Spectacle. Anyone with the URL can view the image. The program sends the original bytes, including embedded metadata, and keeps no deletion token or URL history.
 
@@ -28,11 +28,11 @@ cmake --build build
 cmake --install build --prefix "$HOME/.local"
 ```
 
-The integration tests use a loopback HTTP server, temporary directories, a stub for `wl-copy`, and a notification service on a private D-Bus session. They require no Imgur account or desktop session. Pass `-DBUILD_TESTING=OFF` at configure time to build without Python.
+The integration tests use a loopback HTTP server, temporary directories, a stub for `wl-copy`, and a notification service on a private D-Bus session. They require no Imgur account, upload server or desktop session. Pass `-DBUILD_TESTING=OFF` at configure time to build without Python.
 
 ## Run
 
-Set Spectacle's save directory to an existing directory that you want to share. The default is `$HOME/Pictures/Screenshots`. Use an Imgur application client ID.
+Set Spectacle's save directory to an existing directory that you want to share. The default is `$HOME/Pictures/Screenshots`. Use an Imgur application client ID, or see [Use your own server](#use-your-own-server).
 
 ```sh
 export IMGUR_CLIENT_ID='your-client-id'
@@ -42,6 +42,37 @@ export IMGUR_CLIENT_ID='your-client-id'
 ```
 
 The original `spectacle_autoimgur [DIRECTORY] CLIENT_ID` form still works. Command-line arguments can appear in process listings. The watcher omits client IDs and image links from its logs.
+
+## Use your own server
+
+Instead of Imgur, the watcher can send each screenshot as an HTTP `PUT` with basic auth to any server that stores it at the requested path. Nginx's built-in WebDAV module is enough, so the server needs no backend application. [server/nginx.conf.example](server/nginx.conf.example) accepts uploads at `/upload/NAME.png` and serves them at `/NAME.png`. Public paths reject writes and directory listings.
+
+The watcher names each upload with 128 random bits in URL-safe base64, such as `https://i.example.com/hW0x3C1bEJ8rTq5ZpYv2aw.png`. Links are direct image URLs, so chat apps such as Discord show previews. The server keeps the original bytes, including embedded metadata.
+
+On a Debian server with nginx and certbot, point DNS for your image domain at the server. Then run these commands as root in a copy of the [server](server) directory, with your domain in place of `i.example.com`.
+
+```sh
+domain=i.example.com
+sed "s/i\.example\.com/$domain/g" nginx.conf.example > /etc/nginx/sites-available/$domain
+install -d -o www-data -g www-data /var/www/$domain
+password=$(openssl rand -base64 32 | tr -d '=+/\n')
+printf 'spectacle:%s\n' "$(printf %s "$password" | openssl passwd -6 -stdin)" > /etc/nginx/$domain.htpasswd
+chown root:www-data /etc/nginx/$domain.htpasswd && chmod 640 /etc/nginx/$domain.htpasswd
+ln -s /etc/nginx/sites-available/$domain /etc/nginx/sites-enabled/
+nginx -t && systemctl reload nginx
+certbot --nginx -d $domain --redirect
+echo "$password"
+```
+
+Then configure the watcher with these variables and leave `IMGUR_CLIENT_ID` unset or empty. Both URLs must use HTTPS and end in `/`.
+
+```sh
+UPLOAD_URL=https://i.example.com/upload/
+PUBLIC_URL=https://i.example.com/
+UPLOAD_CREDENTIALS=spectacle:PASSWORD
+```
+
+Images stay until you delete them on the server. The watcher keeps no record of uploaded names.
 
 ## Run in a Wayland session with systemd
 
@@ -55,7 +86,7 @@ fi
 systemctl --user daemon-reload
 ```
 
-Edit `~/.config/spectacle-autoimgur.env` and fill in `IMGUR_CLIENT_ID`. By default the service uploads new images from `~/Pictures/Screenshots`. To watch another directory, set `SCREENSHOT_DIR` to its absolute path in the same file. Confirm the directory exists and that you want to share new images there before starting.
+Edit `~/.config/spectacle-autoimgur.env` and fill in `IMGUR_CLIENT_ID`, or the three own-server variables. By default the service uploads new images from `~/Pictures/Screenshots`. To watch another directory, set `SCREENSHOT_DIR` to its absolute path in the same file. Confirm the directory exists and that you want to share new images there before starting.
 
 ```sh
 systemctl --user enable --now spectacle-autoimgur.service
@@ -71,7 +102,7 @@ If copying fails, check that `wl-copy` works in a terminal and that `systemctl -
 
 Run `journalctl --user -u spectacle-autoimgur.service -f` while taking screenshots. Each transfer logs the image size, total request time, connection setup time, and number of new connections. The watcher reuses open connections when possible. Clipboard time is logged separately.
 
-With libcurl 8.10 or later, `send` measures time from setup until libcurl sends the last request byte. `response` measures the remaining time until the request finishes, including network transit and Imgur processing. Neither measures the VPN in isolation. Compare similar-sized images across networks. A screenshot waiting behind another upload can take longer than its own logged request time.
+With libcurl 8.10 or later, `send` measures time from setup until libcurl sends the last request byte. `response` measures the remaining time until the request finishes, including network transit and server processing. Neither measures the VPN in isolation. Compare similar-sized images across networks. A screenshot waiting behind another upload can take longer than its own logged request time.
 
 ## Behavior and limits
 

@@ -28,7 +28,7 @@ static GdkPixbuf *thumbnail(int fd) {
     return icon;
 }
 
-void notify_success(int fd) {
+void notify_success(int fd, const char *title) {
     GError *error = NULL;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
     if (bus) {
@@ -49,7 +49,7 @@ void notify_success(int fd) {
         GVariant *reply = g_dbus_connection_call_sync(bus, "org.freedesktop.Notifications",
             "/org/freedesktop/Notifications", "org.freedesktop.Notifications", "Notify",
             g_variant_new("(susssasa{sv}i)", "Spectacle AutoImgur", 0u, "camera-photo",
-                "Screenshot uploaded to Imgur", "Link copied to clipboard.", NULL, &hints, -1),
+                title, "Link copied to clipboard.", NULL, &hints, -1),
             G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE, 2000, NULL, &error);
         if (reply)
             g_variant_unref(reply);
