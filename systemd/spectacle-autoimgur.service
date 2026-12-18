@@ -1,0 +1,19 @@
+[Unit]
+Description=Upload screenshots to Imgur and copy links to the Wayland clipboard
+PartOf=graphical-session.target
+
+[Service]
+Type=exec
+Environment="SCREENSHOT_DIR=%h/Pictures/Screenshots"
+EnvironmentFile=%h/.config/spectacle-autoimgur.env
+# GNOME can export WAYLAND_DISPLAY after the first start attempt. A failed
+# pre-check lets systemd retry with a fresh environment without blocking login.
+ExecStartPre=/bin/sh -c 'case "$$WAYLAND_DISPLAY" in /*) socket="$$WAYLAND_DISPLAY" ;; *) socket="$$XDG_RUNTIME_DIR/$$WAYLAND_DISPLAY" ;; esac; test -S "$$socket" || { echo "Waiting for the Wayland display socket" >&2; exit 1; }'
+ExecStart=%h/.local/bin/spectacle_autoimgur -d "${SCREENSHOT_DIR}"
+Restart=on-failure
+RestartSec=10s
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=graphical-session.target
