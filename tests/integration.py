@@ -99,7 +99,7 @@ class Integration(unittest.TestCase):
         self.watch.mkdir(parents=True)
         self.env = dict(os.environ, HOME=temp.name, PATH=temp.name + ":" + os.environ["PATH"],
                         NO_PROXY="*", no_proxy="*", GIO_USE_VFS="local")
-        for name in ("IMGUR_CLIENT_ID", "UPLOAD_URL", "PUBLIC_URL", "UPLOAD_CREDENTIALS"):
+        for name in ("IMGUR_CLIENT_ID", "UPLOAD_URL", "PUBLIC_URL", "UPLOAD_CREDENTIALS", "NOTIFY"):
             self.env.pop(name, None)
 
     def test_arguments(self):
@@ -120,15 +120,61 @@ class Integration(unittest.TestCase):
                     UPLOAD_CREDENTIALS="user:secret-pass")
         for bad in [dict(good, IMGUR_CLIENT_ID=CLIENT), dict(good, UPLOAD_URL="http://i.example.com/"),
                     dict(good, PUBLIC_URL="https://i.example.com"), dict(good, UPLOAD_CREDENTIALS="nocolon"),
-                    dict(good, UPLOAD_CREDENTIALS="a:b\nc"), {"UPLOAD_URL": good["UPLOAD_URL"]}]:
+                    dict(good, UPLOAD_CREDENTIALS="a:b\nc"), {"UPLOAD_URL": good["UPLOAD_URL"]},
+                    dict(good, NOTIFY="maybe")]:
             result = subprocess.run([BIN], env=dict(self.env, **bad), capture_output=True, timeout=3)
             self.assertEqual(result.returncode, 1, bad)
             self.assertNotIn(b"secret-pass", result.stdout + result.stderr)
-        with subprocess.Popen([BIN], env=dict(self.env, **good), stdout=subprocess.PIPE) as proc:
+        for notify in ["", "1", "Off", "no"]:
+            with subprocess.Popen([BIN], env=dict(self.env, **good, NOTIFY=notify),
+                                  stdout=subprocess.PIPE) as proc:
+                try:
+                    self.assertEqual(proc.stdout.readline().decode(), f"Watching {self.watch}\n")
+                finally:
+                    proc.terminate()
+
+    def test_notifications_disabled(self):
+        helper = self.home / "wl-copy"
+        helper.write_text('#!/bin/sh\ncat > "$HOME/link"\n')
+        helper.chmod(0o755)
+        notifications = Notifications()
+        self.addCleanup(notifications.remove_from_connection)
+        server = HTTPServer(("127.0.0.1", 0), PutHandler)
+        self.addCleanup(server.server_close)
+        server.requests = []
+        server.statuses = [201]
+        server.finished = threading.Event()
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.env.update(UPLOAD_URL=f"http://127.0.0.1:{server.server_port}/upload/",
+                        PUBLIC_URL="https://i.example.com/", UPLOAD_CREDENTIALS="user:pass",
+                        NOTIFY="0")
+        with subprocess.Popen([TEST_BIN, "-d", self.watch], env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
             try:
-                self.assertEqual(proc.stdout.readline().decode(), f"Watching {self.watch}\n")
+                self.assertTrue(proc.stdout.readline().startswith(b"Watching "))
+                temp = self.home / "a.png"
+                temp.write_bytes(png_fixture(0))
+                temp.rename(self.watch / "a.png")
+                self.assertTrue(server.finished.wait(5))
+                # The success line follows the clipboard copy, where a
+                # notification would be sent.
+                self.assertEqual(proc.stdout.readline().split(b":")[0], b"Upload")
+                self.assertEqual(proc.stdout.readline().split(b":")[0], b"Clipboard")
+                self.assertEqual(proc.stdout.readline(), b"Uploaded screenshot and copied link.\n")
+                for _ in range(30):
+                    GLib.MainContext.default().iteration(False)
+                    time.sleep(0.01)
+                self.watch.rename(self.home / "moved")
+                _, err = proc.communicate(timeout=4)
             finally:
-                proc.terminate()
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertTrue((self.home / "link").read_text().startswith("https://i.example.com/"))
+        self.assertEqual(notifications.calls, [])
+        self.assertNotIn(b"notification", err)
 
     def test_own_server_uploads(self):
         helper = self.home / "wl-copy"

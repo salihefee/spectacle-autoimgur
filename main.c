@@ -6,13 +6,15 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 
 static void usage(FILE *out, const char *program) {
     fprintf(out, "Usage: IMGUR_CLIENT_ID=... %s [-d DIRECTORY]\n"
                  "       UPLOAD_URL=... PUBLIC_URL=... UPLOAD_CREDENTIALS=... %s [-d DIRECTORY]\n"
                  "       %s [DIRECTORY] CLIENT_ID\n"
-                 "Default directory: $HOME/Pictures/Screenshots\n",
+                 "Default directory: $HOME/Pictures/Screenshots\n"
+                 "Set NOTIFY=0 to turn off desktop notifications.\n",
             program, program, program);
 }
 
@@ -22,6 +24,21 @@ static char *take_env(const char *name) {
     char *copy = value && *value ? strdup(value) : NULL;
     unsetenv(name);
     return copy;
+}
+
+// Unset or empty means on. Returns -1 for an unrecognized value.
+static int parse_switch(const char *value) {
+    static const char *const on[] = {"1", "true", "yes", "on"};
+    static const char *const off[] = {"0", "false", "no", "off"};
+    if (!value || !*value)
+        return 1;
+    for (size_t i = 0; i < sizeof on / sizeof *on; i++) {
+        if (!strcasecmp(value, on[i]))
+            return 1;
+        if (!strcasecmp(value, off[i]))
+            return 0;
+    }
+    return -1;
 }
 
 static int valid_prefix(const char *url) {
@@ -77,11 +94,16 @@ int main(int argc, char **argv) {
     char *upload_url = take_env("UPLOAD_URL");
     char *public_url = take_env("PUBLIC_URL");
     char *credentials = take_env("UPLOAD_CREDENTIALS");
-    struct backend backend = {NULL, upload_url, public_url, credentials};
+    struct backend backend = {NULL, upload_url, public_url, credentials,
+                              parse_switch(getenv("NOTIFY"))};
     char *default_path = NULL;
     char client_id[129];
     if (id && !*id)
         id = NULL;
+    if (backend.notify < 0) {
+        fprintf(stderr, "NOTIFY must be 1 or 0.\n");
+        goto done;
+    }
     if (upload_url || public_url || credentials) {
         if (id) {
             fprintf(stderr, "Configure either Imgur or UPLOAD_URL, not both.\n");

@@ -11,6 +11,7 @@ struct backend {
     const char *upload_url;  // PUT prefix ending in '/'
     const char *public_url;  // Link prefix ending in '/'
     const char *credentials; // user:password for HTTP basic auth
+    int notify;              // Desktop notification after each copied link
 };
 
 void notify_success(int fd, const char *title);

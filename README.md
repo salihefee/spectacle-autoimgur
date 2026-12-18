@@ -6,7 +6,7 @@ Watch a Linux directory, upload new PNG and JPEG screenshots to Imgur or your ow
 
 **Use a dedicated screenshot directory.** Any application can trigger an upload by saving or moving a matching file there. The watcher cannot tell which files came from Spectacle. Anyone with the URL can view the image. The program sends the original bytes, including embedded metadata, and keeps no deletion token or URL history.
 
-After both upload and copy succeed, the watcher sends a desktop notification with a screenshot thumbnail over D-Bus. The desktop may retain the preview in notification history. The filename and URL are omitted. Uploads and copying still work if notifications are unavailable.
+After both upload and copy succeed, the watcher sends a desktop notification with a screenshot thumbnail over D-Bus. The desktop may retain the preview in notification history. The filename and URL are omitted. Uploads and copying still work if notifications are unavailable. Set `NOTIFY=0` to turn notifications off.
 
 ## Build and test
 

@@ -126,8 +126,9 @@ static void process_file(CURL *curl, GHashTable *attempts, int directory,
         printf("Clipboard: %.0f ms\n", (g_get_monotonic_time() - start) / 1000.0);
         if (copied) {
             puts("Uploaded screenshot and copied link.");
-            notify_success(fd, backend->imgur_client_id ? "Screenshot uploaded to Imgur"
-                                                      : "Screenshot uploaded");
+            if (backend->notify)
+                notify_success(fd, backend->imgur_client_id ? "Screenshot uploaded to Imgur"
+                                                          : "Screenshot uploaded");
         } else {
             fprintf(stderr, "Upload succeeded but copying the link failed. Check wl-copy and Wayland.\n");
         }
