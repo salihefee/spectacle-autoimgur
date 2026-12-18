@@ -11,6 +11,9 @@
 #include <sys/random.h>
 #include <unistd.h>
 
+// Large, detailed PNGs can take several seconds on slower uplinks.
+#define UPLOAD_TIMEOUT_SECONDS 20L
+
 struct response {
     char body[65536];
     size_t used;
@@ -127,7 +130,7 @@ static char *upload_imgur(CURL *curl, struct image_source *source, int png,
         curl_easy_setopt(curl, CURLOPT_MIMEPOST, mime) ||
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_body) ||
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response) ||
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L)) {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, UPLOAD_TIMEOUT_SECONDS)) {
         fprintf(stderr, "Failed to prepare Imgur upload.\n");
     } else if (perform(curl, size, "Imgur")) {
         url = parse_link(&response);
@@ -196,7 +199,7 @@ static char *upload_own(CURL *curl, struct image_source *source, int png,
         curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers) ||
         curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, receive_body) ||
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response) ||
-        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 10L)) {
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, UPLOAD_TIMEOUT_SECONDS)) {
         fprintf(stderr, "Failed to prepare upload.\n");
     } else if (perform(curl, size, "Server") &&
                asprintf(&url, "%s%s", backend->public_url, name) < 0) {
