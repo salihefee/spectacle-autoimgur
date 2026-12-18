@@ -1,5 +1,5 @@
 [Unit]
-Description=Upload screenshots to Imgur and copy links to the Wayland clipboard
+Description=Upload screenshots and copy links to the Wayland clipboard
 PartOf=graphical-session.target
 
 [Service]

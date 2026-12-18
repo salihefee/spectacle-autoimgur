@@ -10,9 +10,46 @@
 
 static void usage(FILE *out, const char *program) {
     fprintf(out, "Usage: IMGUR_CLIENT_ID=... %s [-d DIRECTORY]\n"
+                 "       UPLOAD_URL=... PUBLIC_URL=... UPLOAD_CREDENTIALS=... %s [-d DIRECTORY]\n"
                  "       %s [DIRECTORY] CLIENT_ID\n"
                  "Default directory: $HOME/Pictures/Screenshots\n",
-            program, program);
+            program, program, program);
+}
+
+// Copies a non-empty variable and removes it so child processes never see it.
+static char *take_env(const char *name) {
+    const char *value = getenv(name);
+    char *copy = value && *value ? strdup(value) : NULL;
+    unsetenv(name);
+    return copy;
+}
+
+static int valid_prefix(const char *url) {
+#ifdef LOCAL_TEST_SERVER
+    if (!strncmp(url, "http://", 7))
+        url += 7;
+    else
+#endif
+    if (!strncmp(url, "https://", 8))
+        url += 8;
+    else
+        return 0;
+    size_t length = strlen(url);
+    if (length < 2 || length > 512 || url[length - 1] != '/' || url[0] == '/')
+        return 0;
+    for (; *url; url++)
+        if ((unsigned char)*url <= ' ' || *url == 0x7f)
+            return 0;
+    return 1;
+}
+
+static int valid_credentials(const char *credentials) {
+    if (!strchr(credentials, ':') || strlen(credentials) > 512)
+        return 0;
+    for (; *credentials; credentials++)
+        if ((unsigned char)*credentials < ' ' || *credentials == 0x7f)
+            return 0;
+    return 1;
 }
 
 int main(int argc, char **argv) {
@@ -37,22 +74,43 @@ int main(int argc, char **argv) {
         id = argv[argc - 1];
     }
 
+    char *upload_url = take_env("UPLOAD_URL");
+    char *public_url = take_env("PUBLIC_URL");
+    char *credentials = take_env("UPLOAD_CREDENTIALS");
+    struct backend backend = {NULL, upload_url, public_url, credentials};
+    char *default_path = NULL;
     char client_id[129];
-    if (!id || !*id || strlen(id) >= sizeof client_id ||
+    if (id && !*id)
+        id = NULL;
+    if (upload_url || public_url || credentials) {
+        if (id) {
+            fprintf(stderr, "Configure either Imgur or UPLOAD_URL, not both.\n");
+            goto done;
+        }
+        if (!upload_url || !valid_prefix(upload_url) || !public_url || !valid_prefix(public_url)) {
+            fprintf(stderr, "UPLOAD_URL and PUBLIC_URL must be https:// URLs ending in /.\n");
+            goto done;
+        }
+        if (!credentials || !valid_credentials(credentials)) {
+            fprintf(stderr, "UPLOAD_CREDENTIALS must be user:password.\n");
+            goto done;
+        }
+    } else if (!id || strlen(id) >= sizeof client_id ||
         strspn(id, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != strlen(id)) {
         fprintf(stderr, "Missing or invalid Imgur client ID.\n");
         usage(stderr, argv[0]);
-        return EXIT_FAILURE;
+        goto done;
+    } else {
+        strcpy(client_id, id);
+        backend.imgur_client_id = client_id;
     }
-    strcpy(client_id, id);
     unsetenv("IMGUR_CLIENT_ID");
 
-    char *default_path = NULL;
     if (!path) {
         const char *home = getenv("HOME");
         if (!home || !*home || asprintf(&default_path, "%s/Pictures/Screenshots", home) < 0) {
             fprintf(stderr, "Cannot determine default directory. Set HOME or specify a directory.\n");
-            return EXIT_FAILURE;
+            goto done;
         }
         path = default_path;
     }
@@ -63,9 +121,14 @@ int main(int argc, char **argv) {
     if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
         fprintf(stderr, "Could not initialize libcurl.\n");
     } else {
-        watch_directory(path, client_id);
+        watch_directory(path, &backend);
         curl_global_cleanup();
     }
+done:
     free(default_path);
+    free(upload_url);
+    free(public_url);
+    free(credentials);
+    // The watcher only returns on failure.
     return EXIT_FAILURE;
 }

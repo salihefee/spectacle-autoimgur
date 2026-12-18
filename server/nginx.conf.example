@@ -1,0 +1,49 @@
+# Self-hosted upload backend for spectacle-autoimgur. Nginx alone handles
+# uploads with its WebDAV module and serves the images, so no backend daemon
+# is needed. Replace i.example.com and the paths, then add TLS, for example
+# with `certbot --nginx -d i.example.com`.
+#
+#   PUT https://i.example.com/upload/NAME.png  (basic auth)  -> 201 Created
+#   GET https://i.example.com/NAME.png                       -> the image
+#
+# NAME is 16 to 64 URL-safe base64 characters. The client generates 128 random
+# bits per upload, so links cannot be guessed or enumerated.
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name i.example.com;
+
+    root /var/www/i.example.com;
+    autoindex off;
+    server_tokens off;
+
+    location / {
+        return 404;
+    }
+
+    location ~ "^/[A-Za-z0-9_-]{16,64}\.(?:png|jpg)$" {
+        # GET also allows HEAD.
+        limit_except GET {
+            deny all;
+        }
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        add_header X-Content-Type-Options nosniff always;
+        try_files $uri =404;
+    }
+
+    location ~ "^/upload/([A-Za-z0-9_-]{16,64}\.(?:png|jpg))$" {
+        auth_basic "spectacle-autoimgur";
+        auth_basic_user_file /etc/nginx/i.example.com.htpasswd;
+        limit_except PUT {
+            deny all;
+        }
+        # WebDAV PUT replaces an existing file of the same name. Random names
+        # make that practically impossible for this client.
+        alias /var/www/i.example.com/$1;
+        dav_methods PUT;
+        create_full_put_path off;
+        dav_access user:rw group:r all:r;
+        client_max_body_size 64m;
+    }
+}
